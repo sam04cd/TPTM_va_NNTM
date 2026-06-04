@@ -1,0 +1,137 @@
+#include <SoftwareSerial.h>
+
+// =================================================================
+// CẤU HÌNH CHÂN CẮM
+// =================================================================
+SoftwareSerial espSerial(10, 11); // Chân 10 nối TX của ESP, Chân 11 nối RX của ESP
+const int relayPin = 7;           // Chân điều khiển Rơ-le (Bơm)
+const int flowSensorPin = 2;      // Chân cảm biến lưu lượng (Bắt buộc D2)
+const int soilMoisturePin = A0;   // Chân đọc cảm biến độ ẩm đất nối với A0
+
+// =================================================================
+// BIẾN TOÀN CỤC
+// =================================================================
+volatile long pulseCount = 0;     // Biến đếm xung lưu lượng nước
+float pulsesPerML = 5.88;         // Hệ số: 1 ml nước = 5.88 xung
+
+unsigned long lastSensorTime = 0; // Lưu thời gian đọc cảm biến định kỳ
+const unsigned long sensorInterval = 3000; // Cứ mỗi 3 giây đọc độ ẩm đất 1 lần
+
+// Hàm Ngắt: Tự động đếm mỗi khi chong chóng cảm biến quay
+void pulseCounter() {
+  pulseCount++;
+}
+
+void setup() {
+  // Khởi tạo giao tiếp Serial
+  Serial.begin(9600);
+  espSerial.begin(4800); // Tốc độ Baud giao tiếp với ESP8266
+  
+  // Thiết lập chân Rơ-le
+  pinMode(relayPin, OUTPUT);
+  digitalWrite(relayPin, LOW); // Đảm bảo bơm tắt khi vừa cấp điện
+
+  // Thiết lập cảm biến và Ngắt phần cứng
+  pinMode(flowSensorPin, INPUT_PULLUP);
+  attachInterrupt(digitalPinToInterrupt(flowSensorPin), pulseCounter, FALLING);
+  
+  Serial.println("=============================================");
+  Serial.println(" SYSTEM READY: MOISTURE & FLOW CLOSED LOOP  ");
+  Serial.println("=============================================");
+}
+
+void loop() {
+  // ---------------------------------------------------------------
+  // 1. ĐỌC VÀ GỬI ĐỘ ẨM ĐẤT ĐỊNH KỲ (Mỗi 3 giây)
+  // ---------------------------------------------------------------
+  if (millis() - lastSensorTime >= sensorInterval) {
+    lastSensorTime = millis();
+    
+    // Đọc độ ẩm đất (Giá trị Analog từ 0 - 1023)
+    int soilRaw = analogRead(soilMoisturePin);
+    
+    // Chuyển sang phần trăm % (0% là khô hoàn toàn, 100% là ngập nước)
+    // Hàm map ngược vì cảm biến xuất ra 1023 khi khô, ~200 khi ướt sũng
+    int soilPercent = map(soilRaw, 1023, 200, 0, 100);
+    
+    // Giới hạn giá trị trong khoảng 0 - 100%
+    if(soilPercent > 100) soilPercent = 100;
+    if(soilPercent < 0) soilPercent = 0;
+
+    // In ra Serial Monitor máy tính để kiểm tra
+    Serial.print("[DATA] Do am dat: "); 
+    Serial.print(soilPercent); 
+    Serial.print("% (Gia tri doc: ");
+    Serial.print(soilRaw);
+    Serial.println(")");
+
+    // GỬI SANG ESP8266 / AI 
+    // Chỉ gửi duy nhất số phần trăm độ ẩm và xuống dòng (VD: 45)
+    espSerial.println(soilPercent); 
+  }
+
+  // ---------------------------------------------------------------
+  // 2. KIỂM TRA LỆNH BOM TỪ ESP8266 (Mạch nhận số ml cần bơm)
+  // ---------------------------------------------------------------
+  if (espSerial.available()) {
+    String command = espSerial.readStringUntil('\n');
+    command.trim();
+    
+    float target_ml = command.toFloat(); // Chuyển chuỗi nhận được thành số
+    
+    if (target_ml > 0.0) {
+      Serial.print("\n>>> AI YEU CAU BOM: ");
+      Serial.print(target_ml);
+      Serial.println(" ml <<<");
+
+      // Tính toán số xung mục tiêu cần đạt được
+      long targetPulses = target_ml * pulsesPerML;
+      
+      // Reset bộ đếm về 0 trước khi bơm
+      pulseCount = 0;
+
+      // Bật rơ-le cho máy bơm chạy
+      digitalWrite(relayPin, HIGH); 
+      Serial.println("May bom dang chay...");
+
+      unsigned long startTime = millis(); 
+      
+      // Vòng lặp kín điều khiển bơm thời gian thực
+      while (true) {
+        // Đọc biến volatile an toàn
+        noInterrupts();
+        long currentPulses = pulseCount;
+        interrupts();
+
+        // ĐIỀU KIỆN 1: Nếu đã đếm đủ lượng nước -> Thoát vòng lặp
+        if (currentPulses >= targetPulses) {
+            break; 
+        }
+
+        // ĐIỀU KIỆN 2 (AN TOÀN): Quá 20 giây không đủ nước -> Ngắt bảo vệ bơm
+        if (millis() - startTime > 20000) {
+          Serial.println("\n[!] CANH BAO: Qua 20 giay nhung khong dat muc tieu! Tu dong ngat.");
+          break; 
+        }
+      }
+
+      // NGAY LẬP TỨC NGẮT BƠM
+      digitalWrite(relayPin, LOW);  
+      
+      // Chốt số liệu thực tế
+      noInterrupts();
+      long finalPulses = pulseCount;
+      interrupts();
+      
+      float actual_ml = finalPulses / pulsesPerML;
+      Serial.print("\n=== HOAN THANH! Thuc te da bom: ");
+      Serial.print(actual_ml);
+      Serial.println(" ml ===");
+      Serial.println("-------------------------------------");
+      
+      // Báo cáo kết quả ngược lại cho ESP8266/AI
+      espSerial.print("DONE:");
+      espSerial.println(actual_ml);
+    }
+  }
+}

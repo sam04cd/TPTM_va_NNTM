@@ -1,0 +1,207 @@
+#include <ESP8266WiFi.h>
+#include <ESP8266WebServer.h>
+#include <ESP8266HTTPClient.h>
+#include <WiFiClient.h>
+#include <SoftwareSerial.h>
+
+// ========================================
+// WIFI
+// ========================================
+
+const char* ssid = "P_103";
+const char* password = "xinchaongaymoi";
+
+// ========================================
+// FLASK SERVER
+// ========================================
+
+const char* flaskServer =
+"http://192.168.13.10:5000/sensor";
+
+// ========================================
+// ESP WEB SERVER
+// ========================================
+
+ESP8266WebServer server(80);
+WiFiClient client;
+
+// D6 = RX
+// D5 = TX
+SoftwareSerial unoSerial(D6, D5);
+
+// ========================================
+// NHẬN LỆNH BƠM TỪ FLASK
+// ========================================
+
+void handlePump()
+{
+    if (server.hasArg("volume"))
+    {
+        String vol = server.arg("volume");
+
+        Serial.println();
+        Serial.println("================================");
+        Serial.print("AI YEU CAU BOM: ");
+        Serial.print(vol);
+        Serial.println(" ml");
+        Serial.println("================================");
+
+        // Gửi xuống Arduino UNO
+        unoSerial.println(vol);
+
+        server.send(
+            200,
+            "text/plain",
+            "Da gui lenh bom: " + vol + " ml"
+        );
+    }
+    else
+    {
+        server.send(
+            400,
+            "text/plain",
+            "Thieu tham so volume"
+        );
+    }
+}
+
+// ========================================
+// GỬI ĐỘ ẨM ĐẤT LÊN FLASK
+// ========================================
+
+void sendSoilToFlask(String soil)
+{
+    if (WiFi.status() != WL_CONNECTED)
+    {
+        Serial.println("MAT KET NOI WIFI");
+        return;
+    }
+
+    HTTPClient http;
+
+    http.begin(client, flaskServer);
+
+    http.addHeader(
+        "Content-Type",
+        "application/json"
+    );
+
+    String json =
+        "{\"soil_moisture\":" +
+        soil +
+        "}";
+
+    Serial.println();
+    Serial.println("----- GUI DU LIEU -----");
+    Serial.println(json);
+
+    int httpCode =
+        http.POST(json);
+
+    Serial.print("HTTP CODE: ");
+    Serial.println(httpCode);
+
+    if (httpCode > 0)
+    {
+        String response =
+            http.getString();
+
+        Serial.println();
+        Serial.println("===== PHAN HOI TU FLASK =====");
+        Serial.println(response);
+        Serial.println("=============================");
+    }
+    else
+    {
+        Serial.print("HTTP ERROR: ");
+        Serial.println(
+            http.errorToString(httpCode)
+        );
+    }
+
+    http.end();
+}
+
+// ========================================
+// SETUP
+// ========================================
+
+void setup()
+{
+    Serial.begin(115200);
+
+    unoSerial.begin(4800);
+
+    Serial.println();
+    Serial.println("================================");
+    Serial.println("KET NOI WIFI...");
+    Serial.println("================================");
+
+    WiFi.begin(
+        ssid,
+        password
+    );
+
+    while (WiFi.status() != WL_CONNECTED)
+    {
+        delay(500);
+        Serial.print(".");
+    }
+
+    Serial.println();
+    Serial.println("================================");
+    Serial.println("WIFI CONNECTED");
+    Serial.print("IP ESP8266: ");
+    Serial.println(
+        WiFi.localIP()
+    );
+    Serial.println("================================");
+
+    Serial.print("FLASK SERVER: ");
+    Serial.println(flaskServer);
+
+    server.on(
+        "/pump",
+        HTTP_GET,
+        handlePump
+    );
+
+    server.begin();
+
+    Serial.println();
+    Serial.println("HTTP SERVER STARTED");
+}
+
+// ========================================
+// LOOP
+// ========================================
+
+void loop()
+{
+    // Nhận lệnh bơm từ Flask
+    server.handleClient();
+
+    // Nhận độ ẩm đất từ UNO
+
+    if (unoSerial.available())
+    {
+        String soil =
+            unoSerial.readStringUntil('\n');
+
+        soil.trim();
+
+        if (soil.length() > 0)
+        {
+            Serial.println();
+            Serial.print(
+                "Do am dat tu UNO: "
+            );
+
+            Serial.print(soil);
+
+            Serial.println("%");
+
+            sendSoilToFlask(soil);
+        }
+    }
+}
